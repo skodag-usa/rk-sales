@@ -67,11 +67,17 @@
   - Column 23 (W): Total Commission formula (`=ROUND(V{row}+U{row}, 2)` for multi-part combos containing 'F', preserving existing `=ROUND(V{row}+IF(OR(S{row}="F",S{row}="P + F"),U{row},0), 2)` for legacy types).
 - **Backend & Offline Mode**: Both `Code.gs` and `Index.html` (offline mode / preview) support `commissionParts` array and discrete fields (`commP1..4`, `commF1..4`), recalculating exact totals across all parts.
 
-## PI number uniqueness per Financial Year
+## PI number uniqueness per Financial Year & Lookup Validation
 
 - Decision: PI numbers must be unique across all monthly tabs within the same Financial Year (Apr–Mar).
-- Context: Duplicate PI numbers lead to invoicing errors and commission discrepancies across months.
-- Behavior: `findDuplicatePIInFY_` checks month sheets in the same FY, exempting the entry being edited and ignoring soft-deleted records or empty/default prefixes (`^\d{4}-?$`).
+- Context: Duplicate PI numbers lead to invoicing errors and commission discrepancies across months. When `getDashboardData` was optimized for high volumes (omitting raw `allEntries`), the frontend duplicate check broke because `state.allEntries` was empty.
+- Behavior:
+  - **Backend Single-Column Scan & O(1) Cache Index**: `findDuplicatePIInFY_` checks Column 8 (`PI No`) in isolation across all sheets in the same FY, exempting the entry being edited and ignoring soft-deleted records or empty/default prefixes (`^\d{4}-?$`).
+  - **Lightweight PI Lookup List (`existingPIs`)**: `buildDashboardData_` extracts a compact list of active PI numbers for the active FY (`{ piNo, partyName, monthYear, responseId, fy }`), sent to the frontend in `getDashboardData`.
+  - **Real-Time Client-Side Lookup & Warning**: `checkPIDuplicate()` checks `state.existingPIs` synchronously for instant feedback (`#piDuplicateWarning`, `border-rose-500`). In live mode, it debounces an async check against `checkPIDuplicate(payload)` on the backend.
+  - **Self-Edit Exemption**: Editing an existing record exempts its own `responseId`, allowing updates to keep the same PI number without false duplicate triggers.
+  - **Form Submission Guard**: `handleSubmit` verifies `state.existingPIs` and blocks submission with a toast alert if a duplicate exists. In addition, `saveEntry` enforces uniqueness at the backend level under script lock.
+  - **Index Maintenance**: `saveEntry` indexes newly saved PIs into `CacheService` (`IDX_PI_`), and `deleteEntry` clears them (`removeEntryFromIndex_(id, delFY, delPINo)`).
 
 ## Soft Delete entry functionality (Excel Strikethrough & Direct Transactions Delete)
 

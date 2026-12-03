@@ -1815,6 +1815,7 @@
         salesPersons: DEFAULT_SALES_PERSONS.slice(),
         regions: DEFAULT_REGIONS.slice(),
         parties: [],
+        existingPIs: [],
         allEntries: [],
         last10: [],
         sheetUrl: 'https://docs.google.com/spreadsheets/d/12WViovDOoOFiu7vQDTY2SiqTaKw5aiF4F46PPN7Xesk/edit',
@@ -3439,6 +3440,19 @@
           if (Array.isArray(data.parties) && data.parties.length) {
             state.parties = data.parties;
           }
+          if (Array.isArray(data.existingPIs)) {
+            var piMap = {};
+            function piKey(p) {
+              return (p.responseId || '') + '_' + String(p.piNo || '').trim().toUpperCase();
+            }
+            (state.existingPIs || []).forEach(function (p) {
+              piMap[piKey(p)] = p;
+            });
+            data.existingPIs.forEach(function (p) {
+              piMap[piKey(p)] = p;
+            });
+            state.existingPIs = Object.keys(piMap).map(function (k) { return piMap[k]; });
+          }
 
           if (Array.isArray(data.allEntries) && data.allEntries.length > 0) {
             var incomingEntries = data.allEntries.map(function (entry) {
@@ -3584,11 +3598,18 @@
           if (isActualPINo(piVal)) {
             var currentEditId = $('responseId').value.trim();
             var targetFY = getFYFromMonthYear(mo, yr);
-            var dupEntry = state.allEntries.find(function (e) {
+            var cleanPIVal = piVal.toUpperCase();
+            var dupEntry = (state.existingPIs || []).find(function (p) {
+              if (currentEditId && String(p.responseId) === currentEditId) return false;
+              var cleanP = String(p.piNo || '').trim().toUpperCase();
+              if (!cleanP || !isActualPINo(cleanP) || cleanP !== cleanPIVal) return false;
+              var pFY = p.fy || getFYFromMonthYear(getEntryMonth(p), getEntryYear(p));
+              return pFY === targetFY;
+            }) || (state.allEntries || []).find(function (e) {
               if (e.isDeleted) return false;
               if (currentEditId && String(e.responseId) === currentEditId) return false;
               var ePI = String(e.piNo || '').trim().toUpperCase();
-              if (!ePI || !isActualPINo(ePI) || ePI !== piVal.toUpperCase()) return false;
+              if (!ePI || !isActualPINo(ePI) || ePI !== cleanPIVal) return false;
               var eFY = getFYFromMonthYear(getEntryMonth(e), getEntryYear(e));
               return eFY === targetFY;
             });
@@ -3694,6 +3715,22 @@
                   else state.allEntries.unshift(rec);
                   RKSalesDB.saveEntry(rec);
                   updateTransWithSavedEntry(rec, res.isEdit);
+                  if (rec.piNo && isActualPINo(rec.piNo)) {
+                    if (!state.existingPIs) state.existingPIs = [];
+                    var cleanSavedPI = String(rec.piNo).trim().toUpperCase();
+                    var pIdx = state.existingPIs.findIndex(function (p) {
+                      return (rec.responseId && p.responseId === rec.responseId) || p.piNo === cleanSavedPI;
+                    });
+                    var pObj = {
+                      piNo: cleanSavedPI,
+                      partyName: rec.partyName || '',
+                      monthYear: rec.monthYear || '',
+                      responseId: rec.responseId || '',
+                      fy: rec.fy || getFYFromMonthYear(getEntryMonth(rec), getEntryYear(rec))
+                    };
+                    if (pIdx >= 0) state.existingPIs[pIdx] = pObj;
+                    else state.existingPIs.push(pObj);
+                  }
                 }
                 if (res && res.dashboard) {
                   applyDashboardPayload(res.dashboard);
@@ -3791,6 +3828,22 @@
             RKSalesDB.saveEntries(state.allEntries);
             if (IS_LIVE_GAS || state.forceOffline) {
               enqueuePendingPayload(payload);
+            }
+            if (rec.piNo && isActualPINo(rec.piNo)) {
+              if (!state.existingPIs) state.existingPIs = [];
+              var cleanSavedPI = String(rec.piNo).trim().toUpperCase();
+              var pIdx = state.existingPIs.findIndex(function (p) {
+                return (rec.responseId && p.responseId === rec.responseId) || p.piNo === cleanSavedPI;
+              });
+              var pObj = {
+                piNo: cleanSavedPI,
+                partyName: rec.partyName || '',
+                monthYear: rec.monthYear || '',
+                responseId: rec.responseId || '',
+                fy: rec.fy || getFYFromMonthYear(getEntryMonth(rec), getEntryYear(rec))
+              };
+              if (pIdx >= 0) state.existingPIs[pIdx] = pObj;
+              else state.existingPIs.push(pObj);
             }
             updateTransWithSavedEntry(rec, idx >= 0);
             applyDashboardPayload({
@@ -4290,6 +4343,10 @@
                   found.isDeleted = true;
                   found.remark = (found.remark ? found.remark + ' ' : '') + '[DELETED]';
                 }
+                if (state.existingPIs) {
+                  var pDelIdx = state.existingPIs.findIndex(function (p) { return String(p.responseId) === String(id); });
+                  if (pDelIdx >= 0) state.existingPIs.splice(pDelIdx, 1);
+                }
                 updateTransWithDeletedEntry(id);
                 if ($('responseId').value.trim() === String(id)) {
                   resetForm(true);
@@ -4312,6 +4369,10 @@
               if (IS_LIVE_GAS || state.forceOffline) {
                 enqueuePendingPayload(Object.assign({ isDelete: true }, payload));
               }
+              if (state.existingPIs) {
+                var pDelIdxLocal = state.existingPIs.findIndex(function (p) { return String(p.responseId) === String(id); });
+                if (pDelIdxLocal >= 0) state.existingPIs.splice(pDelIdxLocal, 1);
+              }
             }
             updateTransWithDeletedEntry(id);
             onFinally();
@@ -4331,6 +4392,8 @@
           return true;
         }
 
+        var piCheckDebounceTimer = null;
+
         function checkPIDuplicate() {
           var piInput = $('piNo');
           var warnEl = $('piDuplicateWarning');
@@ -4348,23 +4411,77 @@
           var yr = $('year').value || currentYear();
           var currentFY = getFYFromMonthYear(mo, yr);
 
-          var duplicate = state.allEntries.find(function (e) {
-            if (e.isDeleted) return false;
-            if (currentId && String(e.responseId) === currentId) return false;
-            var ePI = String(e.piNo || '').trim().toUpperCase();
-            if (!ePI || !isActualPINo(ePI) || ePI !== val) return false;
-            var eFY = getFYFromMonthYear(getEntryMonth(e), getEntryYear(e));
-            return eFY === currentFY;
+          // 1. Synchronous check against state.existingPIs and state.allEntries
+          var duplicate = (state.existingPIs || []).find(function (p) {
+            if (currentId && String(p.responseId) === currentId) return false;
+            var cleanP = String(p.piNo || '').trim().toUpperCase();
+            if (!cleanP || !isActualPINo(cleanP) || cleanP !== val) return false;
+            var pFY = p.fy || getFYFromMonthYear(getEntryMonth(p), getEntryYear(p));
+            return pFY === currentFY;
           });
+
+          if (!duplicate && Array.isArray(state.allEntries)) {
+            duplicate = state.allEntries.find(function (e) {
+              if (e.isDeleted) return false;
+              if (currentId && String(e.responseId) === currentId) return false;
+              var ePI = String(e.piNo || '').trim().toUpperCase();
+              if (!ePI || !isActualPINo(ePI) || ePI !== val) return false;
+              var eFY = getFYFromMonthYear(getEntryMonth(e), getEntryYear(e));
+              return eFY === currentFY;
+            });
+          }
 
           if (duplicate) {
             warnEl.textContent = '⚠️ Duplicate PI: "' + val + '" already exists in ' + currentFY + ' for ' + (duplicate.partyName || 'another entry') + ' (' + (duplicate.monthYear || '') + ')';
             warnEl.classList.remove('hidden');
             piInput.classList.add('border-rose-500');
-          } else {
-            warnEl.classList.add('hidden');
-            warnEl.textContent = '';
-            piInput.classList.remove('border-rose-500');
+            return;
+          }
+
+          // If no local duplicate found, clear warning and border
+          warnEl.classList.add('hidden');
+          warnEl.textContent = '';
+          piInput.classList.remove('border-rose-500');
+
+          // 2. Async check against backend in Live GAS mode
+          if (IS_LIVE_GAS && isAppOnline()) {
+            if (piCheckDebounceTimer) clearTimeout(piCheckDebounceTimer);
+            piCheckDebounceTimer = setTimeout(function () {
+              if ($('piNo').value.trim().toUpperCase() !== val) return;
+              google.script.run
+                .withSuccessHandler(function (res) {
+                  if (!res || !res.ok) return;
+                  if ($('piNo').value.trim().toUpperCase() !== val) return;
+                  if (res.isDuplicate && res.duplicate) {
+                    var dup = res.duplicate;
+                    if (!state.existingPIs) state.existingPIs = [];
+                    if (!state.existingPIs.some(function (x) { return x.piNo === val; })) {
+                      state.existingPIs.push({
+                        piNo: val,
+                        partyName: dup.partyName || '',
+                        monthYear: dup.sheetName || '',
+                        responseId: dup.responseId || '',
+                        fy: currentFY
+                      });
+                    }
+                    warnEl.textContent = '⚠️ Duplicate PI: "' + val + '" already exists in ' + currentFY + ' for ' + (dup.partyName || 'another entry') + ' (' + (dup.sheetName || '') + ')';
+                    warnEl.classList.remove('hidden');
+                    piInput.classList.add('border-rose-500');
+                  } else {
+                    warnEl.classList.add('hidden');
+                    warnEl.textContent = '';
+                    piInput.classList.remove('border-rose-500');
+                  }
+                })
+                .withFailureHandler(function () {})
+                .checkPIDuplicate({
+                  piNo: val,
+                  month: mo,
+                  year: yr,
+                  fy: currentFY,
+                  responseId: currentId
+                });
+            }, 300);
           }
         }
 
@@ -5497,7 +5614,8 @@
           getTransCacheKey: getTransCacheKey,
           updateTransWithSavedEntry: updateTransWithSavedEntry,
           updateTransWithDeletedEntry: updateTransWithDeletedEntry,
-          handleNumberFieldWheel: handleNumberFieldWheel
+          handleNumberFieldWheel: handleNumberFieldWheel,
+          checkPIDuplicate: checkPIDuplicate
         };
       })();
   </script>

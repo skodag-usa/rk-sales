@@ -1139,13 +1139,17 @@ function findDuplicatePIInFY_(ss, piNo, targetFY, excludeResponseId) {
   var cleanPI = String(piNo).trim().toUpperCase();
   if (!cleanPI) return null;
   var excludeId = String(excludeResponseId || '').trim();
+  var cleanTargetFY = String(targetFY || '').trim();
+  if (!cleanTargetFY.startsWith('FY ') && /^\d{2}-\d{2}$/.test(cleanTargetFY)) {
+    cleanTargetFY = 'FY ' + cleanTargetFY;
+  }
 
   // 1. Fast O(1) index check
   try {
     if (typeof CacheService !== 'undefined' && CacheService.getScriptCache) {
       var cache = CacheService.getScriptCache();
       if (cache) {
-        var rawIdx = cache.get('IDX_PI_' + targetFY + '_' + cleanPI);
+        var rawIdx = cache.get('IDX_PI_' + cleanTargetFY + '_' + cleanPI);
         if (rawIdx) {
           var idxObj = JSON.parse(rawIdx);
           if (idxObj && idxObj.id && idxObj.id !== excludeId && idxObj.monthYear) {
@@ -1184,22 +1188,25 @@ function findDuplicatePIInFY_(ss, piNo, targetFY, excludeResponseId) {
         var mMatch = name.toUpperCase().match(/^([A-Z]{3})-(\d{4})$/);
         if (mMatch) {
           var sFY = getFYFromMonthYear_(mMatch[1], mMatch[2]);
-          if (sFY !== targetFY) continue;
+          if (sFY !== cleanTargetFY) continue;
         }
       }
       var last = sh.getLastRow();
       if (last < 2) continue;
+      if (typeof sh.getLastColumn === 'function' && sh.getLastColumn() < 8) continue;
       // Read ONLY Column 8 (PI No) for O(1) cell scan instead of reading all 32 columns
       var piVals = sh.getRange(2, 8, last - 1, 1).getValues();
       for (var i = 0; i < piVals.length; i++) {
         var rowPI = String(piVals[i][0] || '').trim().toUpperCase();
         if (rowPI && rowPI === cleanPI) {
-          var r = sh.getRange(i + 2, 1, 1, HEADERS.length).getValues()[0];
+          var readCols = Math.min(HEADERS.length, typeof sh.getLastColumn === 'function' ? sh.getLastColumn() : HEADERS.length);
+          var r = sh.getRange(i + 2, 1, 1, readCols).getValues()[0];
+          while (r.length < HEADERS.length) r.push('');
           if (String(r[0]).toUpperCase() === 'TOTAL' || String(r[3]).toUpperCase() === 'TOTAL') continue;
           if (String(r[26] || '').indexOf('[DELETED]') !== -1) continue;
           var rowId = String((r.length >= 32 ? r[31] : r[30]) || '').trim();
           if (excludeId && rowId === excludeId) continue;
-          updateEntryIndex_(rowId, name, targetFY, cleanPI);
+          updateEntryIndex_(rowId, name, cleanTargetFY, cleanPI);
           return {
             sheetName: name,
             rowNum: i + 2,
@@ -1212,6 +1219,35 @@ function findDuplicatePIInFY_(ss, piNo, targetFY, excludeResponseId) {
     }
   }
   return null;
+}
+
+/**
+ * Public RPC API to check if a PI number already exists in a given Financial Year.
+ * Exempts the record being edited if responseId is provided.
+ *
+ * @param {Object} payload - { piNo, month, year, fy, responseId }
+ * @return {Object} { ok: boolean, isDuplicate: boolean, duplicate: Object|null }
+ */
+function checkPIDuplicate(payload) {
+  if (!payload || typeof payload !== 'object') return { ok: false, isDuplicate: false, duplicate: null };
+  var piNo = String(payload.piNo || '').trim();
+  if (!isActualPINo_(piNo)) return { ok: true, isDuplicate: false, duplicate: null };
+  var mo = String(payload.month || '').trim().toUpperCase();
+  var yr = String(payload.year || '').trim();
+  var fy = payload.fy || (mo && yr ? getFYFromMonthYear_(mo, yr) : getCurrentFY_());
+  var excludeId = sanitizeEditId_(payload.responseId || payload.id);
+  var ss = getSS_();
+  var dup = findDuplicatePIInFY_(ss, piNo, fy, excludeId);
+  return {
+    ok: true,
+    isDuplicate: !!dup,
+    duplicate: dup ? {
+      sheetName: dup.sheetName,
+      partyName: dup.partyName,
+      piNo: dup.piNo,
+      responseId: dup.responseId
+    } : null
+  };
 }
 
 function findEntryById_(ss, id, hintMonthYear) {
@@ -1748,7 +1784,8 @@ function deleteEntry(payload) {
     // Invalidate cached dashboard data for this FY and mark dirty
     invalidateDashboardCache_(delFY);
     markDashboardDirty_(delFY);
-    removeEntryFromIndex_(id);
+    var delPINo = String(sh.getRange(rowNum, 8).getValue() || '').trim();
+    removeEntryFromIndex_(id, delFY, delPINo);
     timer.mark('dashboard_refresh');
 
     var perfReport = timer.log();
@@ -2196,12 +2233,27 @@ function buildDashboardData_(ss, options) {
     collectedValue: round2_(collectedVal)
   };
 
+  var existingPIs = [];
+  for (var piIdx = 0; piIdx < records.length; piIdx++) {
+    var pRec = records[piIdx];
+    if (!pRec.isDeleted && isActualPINo_(pRec.piNo)) {
+      existingPIs.push({
+        piNo: String(pRec.piNo).trim().toUpperCase(),
+        partyName: pRec.partyName || '',
+        monthYear: pRec.monthYear || '',
+        responseId: pRec.responseId || '',
+        fy: pRec.fy || targetFY
+      });
+    }
+  }
+
   return {
     sheetUrl: (ss && ss.getUrl) ? (ss.getUrl() || '') : '',
     salesPersons: repList,
     regions: getRegionsLookup_(ss),
     parties: getPartiesLookup_(ss),
     availableFYs: getAvailableFYs_(ss),
+    existingPIs: existingPIs,
     totalCount: records.length,
     activeCount: activeCount,
     last10: records.filter(function (x) { return !x.isDeleted; }).slice(0, 10),

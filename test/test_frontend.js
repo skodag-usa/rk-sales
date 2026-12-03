@@ -725,6 +725,63 @@ console.log('Test 7: Verifying offline auth credential encryption & hashing...')
   assert.strictEqual(textInput.isBlurred, false, 'Text input must not be blurred on wheel event');
   console.log('✓ Number field wheel scroll unblocking verified.');
 
+  // Test 14: Verifying PI number lookup validation (duplicate warning, live mode & self-edit exemption)
+  console.log('Test 14: Verifying PI number lookup validation (duplicate warning & highlighting)...');
+  assert.strictEqual(typeof app.checkPIDuplicate, 'function', 'app.checkPIDuplicate must be exported');
+  
+  // Setup: Simulate Live Mode where state.allEntries is empty, but state.existingPIs has active FY PIs
+  app.state.allEntries = [];
+  app.state.existingPIs = [
+    { piNo: '2627-101', partyName: 'Precision CNC', monthYear: 'NOV-2026', responseId: 'RK-EXISTING-1', fy: 'FY 26-27' },
+    { piNo: '2627-102', partyName: 'Apex Tools', monthYear: 'OCT-2026', responseId: 'RK-EXISTING-2', fy: 'FY 26-27' }
+  ];
+
+  elements['month'].value = 'NOV';
+  elements['year'].value = '2026';
+  elements['responseId'].value = '';
+
+  // 1. With prefix only, warning should be hidden
+  elements['piNo'].value = '2627-';
+  elements['piNo'].classList.remove('border-rose-500');
+  elements['piDuplicateWarning'].classList.add('hidden');
+  app.checkPIDuplicate();
+  assert.ok(elements['piDuplicateWarning'].classList.contains('hidden'), 'Prefix "2627-" must not trigger duplicate warning');
+  assert.ok(!elements['piNo'].classList.contains('border-rose-500'), 'Prefix "2627-" must not add border-rose-500');
+
+  // 2. With duplicate PI in same FY (even with allEntries empty!)
+  elements['piNo'].value = '2627-101';
+  app.checkPIDuplicate();
+  assert.ok(!elements['piDuplicateWarning'].classList.contains('hidden'), 'Duplicate PI "2627-101" must display warning');
+  assert.ok(elements['piDuplicateWarning'].textContent.includes('Duplicate PI: "2627-101" already exists in FY 26-27 for Precision CNC (NOV-2026)'), 'Warning text must mention duplicate details');
+  assert.ok(elements['piNo'].classList.contains('border-rose-500'), 'Duplicate PI must add border-rose-500 to input');
+
+  // 3. Self-edit exemption: Editing entry RK-EXISTING-1 with same PI must not trigger warning
+  elements['responseId'].value = 'RK-EXISTING-1';
+  app.checkPIDuplicate();
+  assert.ok(elements['piDuplicateWarning'].classList.contains('hidden'), 'Self-edit of entry RK-EXISTING-1 with same PI must be exempt');
+  assert.ok(!elements['piNo'].classList.contains('border-rose-500'), 'Self-edit must remove border-rose-500');
+
+  // 4. In edit mode, changing to another entry's PI must trigger warning
+  elements['piNo'].value = '2627-102';
+  app.checkPIDuplicate();
+  assert.ok(!elements['piDuplicateWarning'].classList.contains('hidden'), 'Changing to another entry\'s PI in edit mode must show warning');
+  assert.ok(elements['piDuplicateWarning'].textContent.includes('Apex Tools'), 'Warning must mention Apex Tools');
+  assert.ok(elements['piNo'].classList.contains('border-rose-500'), 'Must add border-rose-500');
+
+  // 5. Changing year to a different FY (e.g. 2025 -> FY 25-26) should clear warning
+  elements['responseId'].value = '';
+  elements['year'].value = '2025';
+  app.checkPIDuplicate();
+  assert.ok(elements['piDuplicateWarning'].classList.contains('hidden'), 'Different FY must clear duplicate warning');
+  assert.ok(!elements['piNo'].classList.contains('border-rose-500'), 'Different FY must remove border-rose-500');
+
+  // Reset year
+  elements['year'].value = '2026';
+  elements['piNo'].value = '2627-999';
+  app.checkPIDuplicate();
+  assert.ok(elements['piDuplicateWarning'].classList.contains('hidden'), 'Unique PI "2627-999" must not show warning');
+  console.log('✓ PI number lookup validation (duplicate warning & highlighting) verified.');
+
   console.log('✓ Headless DOM simulation verified.');
   console.log('\n========================================');
   console.log('ALL Index.html TESTS PASSED SUCCESSFULLY!');

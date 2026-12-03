@@ -2,7 +2,7 @@
 
 ## Last verified commit
 
-- `6068142` ("feat: add dynamic financial year handling and improve edit tracking") + high-volume performance modifications (lean save decoupled from full-FY dashboard rebuild, two-phase recoverable month transfer, client-side request ID idempotency, lightweight aggregate indexing), restored dynamic sheet formulas (Col 1 Sr No, Col 17 GST, Col 18 Total Value, Col 20 Commission %, Col 22 Commission Value %, Col 23 Total Commission, and `repairSheetFormulas`), Multi-Commission Split P + P calculation & persistence fixes, multi-year dashboard caching & independent aggregate rendering, custom multi-commission split calculation & formula fixes (`P + P + F + F`), Transaction Page query caching (`state.transCache`) with in-place updates/deletions, and number field mouse wheel & double-touch trackpad scroll unblocking (`handleNumberFieldWheel`).
+- `3dbb4d7` ("docs: add design spec for Firebase Firestore with 5-minute Google Sheets sync") + PI number lookup validation fixes (lightweight active FY PI lookup index `existingPIs` in `getDashboardData`, public `checkPIDuplicate` RPC API, real-time client-side warning `#piDuplicateWarning` with `border-rose-500` and debounced backend verification, self-edit exemption, form submission validation guard, and cache index clearing on `deleteEntry`).
 
 ## Status
 

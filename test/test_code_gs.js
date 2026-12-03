@@ -1006,6 +1006,42 @@ const piDiffFYRes = sandbox.saveEntry(piPayloadDiffFY);
 assert.ok(piDiffFYRes.ok, 'Same PI number in different FY (FY 25-26) must be allowed');
 console.log('✓ PI number uniqueness in financial year & self-edit exemption verified.');
 
+// Test 24b: Public checkPIDuplicate API & existingPIs in getDashboardData
+console.log('Test 24b: Verifying public checkPIDuplicate API & existingPIs lookup...');
+assert.strictEqual(typeof sandbox.checkPIDuplicate, 'function', 'checkPIDuplicate must be a public Apps Script function');
+const checkDup = sandbox.checkPIDuplicate({
+  piNo: 'PI-2627-999',
+  month: 'NOV',
+  year: '2026'
+});
+assert.strictEqual(checkDup.ok, true, 'checkPIDuplicate must return ok: true');
+assert.strictEqual(checkDup.isDuplicate, true, 'PI-2627-999 must be reported as duplicate in FY 26-27');
+assert.ok(checkDup.duplicate, 'Duplicate details object must exist');
+assert.strictEqual(checkDup.duplicate.partyName, 'PI Test Unique A', 'Duplicate partyName should match');
+
+// Self-edit exemption check
+const checkSelfEdit = sandbox.checkPIDuplicate({
+  piNo: 'PI-2627-999',
+  month: 'NOV',
+  year: '2026',
+  responseId: piRes1.responseId
+});
+assert.strictEqual(checkSelfEdit.isDuplicate, false, 'Self-edit must not be flagged as duplicate');
+
+// Non-duplicate PI check
+const checkNonDup = sandbox.checkPIDuplicate({
+  piNo: 'PI-2627-BRAND-NEW',
+  month: 'NOV',
+  year: '2026'
+});
+assert.strictEqual(checkNonDup.isDuplicate, false, 'Unique PI must not be flagged as duplicate');
+
+// getDashboardData includes existingPIs array for instant client-side lookup
+const fyDashData = sandbox.getDashboardData({ fy: 'FY 26-27' });
+assert.ok(Array.isArray(fyDashData.existingPIs), 'getDashboardData must return existingPIs array');
+assert.ok(fyDashData.existingPIs.some(p => p.piNo === 'PI-2627-999'), 'existingPIs must include active PI numbers');
+console.log('✓ Public checkPIDuplicate API & existingPIs lookup verified.');
+
 // Test 25: deleteEntry functionality with strike-through in Excel
 console.log('Test 25: Verifying deleteEntry soft-delete, strike-through, and KPI exclusion...');
 const delNovSh = mockSS.getSheetByName('NOV-2026');
