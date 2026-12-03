@@ -603,13 +603,14 @@ function getPartiesLookup_(ss) {
       var isLegacyMonth = FY_MONTHS.indexOf(sName) !== -1;
       if (tabKey !== null || isLegacyMonth) {
         var mRow = msh.getLastRow();
-        if (mRow >= 2) {
-          var numCols = Math.min(msh.getLastColumn(), 32);
-          var rowVals = msh.getRange(2, 1, mRow - 1, numCols).getValues();
-          for (var r = 0; r < rowVals.length; r++) {
-            var isRowDeleted = (rowVals[r].length >= 27 && String(rowVals[r][26] || '').indexOf('[DELETED]') !== -1);
+        var lastCol = msh.getLastColumn();
+        if (mRow >= 2 && lastCol >= 4) {
+          var partyVals = msh.getRange(2, 4, mRow - 1, 1).getValues();
+          var remarkVals = (lastCol >= 27) ? msh.getRange(2, 27, mRow - 1, 1).getValues() : null;
+          for (var r = 0; r < partyVals.length; r++) {
+            var isRowDeleted = (remarkVals && String(remarkVals[r][0] || '').indexOf('[DELETED]') !== -1);
             if (isRowDeleted) continue;
-            var partyVal = String(rowVals[r][3] || '').trim(); // Column D is Party Name (index 3)
+            var partyVal = String(partyVals[r][0] || '').trim(); // Column D is Party Name
             if (partyVal && partyVal.toUpperCase() !== 'TOTAL') {
               addParty_(partyVal);
             }
@@ -2351,6 +2352,82 @@ function parseMonthYearFields_(raw, fallbackDate) {
   return { monthYear: String(raw || ''), month: String(raw || ''), year: '' };
 }
 
+function buildRowFormulas_(targetRow, row, optMeta) {
+  var srFormula = '=ROW()-1';
+  var gstFormula = '=ROUND((O' + targetRow + '+P' + targetRow + ')*0.18, 2)';
+  var totalFormula = '=ROUND(O' + targetRow + '+P' + targetRow + '+Q' + targetRow + ', 2)';
+
+  var rowCommType = String(row[18] || '').trim().toUpperCase();
+  var rowPv = Number(row[14]) || 0;
+  var rowPct = Number(row[19]) || 0;
+  var rowCommVal = Number(row[21]) || 0;
+
+  var commPctValOrFormula;
+  if (rowCommType === 'P + F' && rowPct > 0 && Math.abs(rowPv * rowPct - rowCommVal) > 0.01) {
+    var customPctPv = Math.round((rowCommVal / rowPct) * 100) / 100;
+    commPctValOrFormula = '=ROUND(' + customPctPv + '*T' + targetRow + ', 2)';
+  } else if (rowCommType === 'P' || (rowCommType === 'P + F' && Math.abs(rowPv * rowPct - rowCommVal) <= 0.01)) {
+    commPctValOrFormula = '=IF(OR(S' + targetRow + '="P",S' + targetRow + '="P + F"),ROUND(O' + targetRow + '*T' + targetRow + ', 2),0)';
+  } else if (rowCommType === 'F') {
+    commPctValOrFormula = 0;
+  } else if (rowCommType === 'P + P') {
+    var p1Val = (optMeta && optMeta.p1Val !== undefined) ? optMeta.p1Val : rowPv;
+    var p1Pct = (optMeta && optMeta.p1Pct !== undefined) ? optMeta.p1Pct : (rowPct > 0 ? rowPct : 0.05);
+    var p2Val = (optMeta && optMeta.p2Val !== undefined) ? optMeta.p2Val : 0;
+    var p2Pct = (optMeta && optMeta.p2Pct !== undefined) ? optMeta.p2Pct : 0.025;
+    if (!optMeta && rowPv > 0 && rowCommVal > 0 && p1Pct !== p2Pct) {
+      var solvedP1 = Math.round(((rowCommVal - p2Pct * rowPv) / (p1Pct - p2Pct)) * 100) / 100;
+      if (solvedP1 >= 0 && solvedP1 <= rowPv) {
+        p1Val = solvedP1;
+        p2Val = Math.round((rowPv - solvedP1) * 100) / 100;
+      }
+    }
+    commPctValOrFormula = '=ROUND(' + p1Val + '*' + p1Pct + ' + ' + p2Val + '*' + p2Pct + ', 2)';
+  } else if (rowCommType.indexOf('+') !== -1 && rowCommType.indexOf('P') !== -1) {
+    if (optMeta && Array.isArray(optMeta.multiPParts) && optMeta.multiPParts.length > 0) {
+      var terms = optMeta.multiPParts.map(function (p) {
+        return p.pv + '*' + p.pct;
+      });
+      commPctValOrFormula = '=ROUND(' + terms.join(' + ') + ', 2)';
+    } else if (rowCommType.indexOf('P + P') !== -1) {
+      var p1Pct2 = rowPct > 0 ? rowPct : 0.05;
+      var p2Pct2 = 0.025;
+      var p1Val2 = rowPv;
+      var p2Val2 = 0;
+      if (rowPv > 0 && rowCommVal > 0 && p1Pct2 !== p2Pct2) {
+        var solvedP1_2 = Math.round(((rowCommVal - p2Pct2 * rowPv) / (p1Pct2 - p2Pct2)) * 100) / 100;
+        if (solvedP1_2 >= 0 && solvedP1_2 <= rowPv) {
+          p1Val2 = solvedP1_2;
+          p2Val2 = Math.round((rowPv - solvedP1_2) * 100) / 100;
+        }
+      }
+      commPctValOrFormula = '=ROUND(' + p1Val2 + '*' + p1Pct2 + ' + ' + p2Val2 + '*' + p2Pct2 + ', 2)';
+    } else if (rowCommVal > 0 && rowPct > 0) {
+      var customPctPv2 = Math.round((rowCommVal / rowPct) * 100) / 100;
+      commPctValOrFormula = '=ROUND(' + customPctPv2 + '*T' + targetRow + ', 2)';
+    } else {
+      commPctValOrFormula = rowCommVal;
+    }
+  } else {
+    commPctValOrFormula = rowCommVal;
+  }
+
+  var totalCommFormula;
+  if ((rowCommType.indexOf('F') !== -1 && rowCommType !== 'F' && rowCommType !== 'P + F') || rowCommType === 'P + P') {
+    totalCommFormula = '=ROUND(V' + targetRow + '+U' + targetRow + ', 2)';
+  } else {
+    totalCommFormula = '=ROUND(V' + targetRow + '+IF(OR(S' + targetRow + '="F",S' + targetRow + '="P + F"),U' + targetRow + ',0), 2)';
+  }
+
+  return {
+    srFormula: srFormula,
+    gstFormula: gstFormula,
+    totalFormula: totalFormula,
+    commPctValOrFormula: commPctValOrFormula,
+    totalCommFormula: totalCommFormula
+  };
+}
+
 function upsert_(sh, rowNum, row, optMeta) {
   var targetRow = rowNum ? rowNum : sh.getLastRow() + 1;
   var rowRange = sh.getRange(targetRow, 1, 1, row.length);
@@ -2361,75 +2438,17 @@ function upsert_(sh, rowNum, row, optMeta) {
     if (typeof rowRange.setFontColor === 'function') rowRange.setFontColor('#000000');
   } catch (fmtErr) {}
 
-  rowRange.setValues([row]);
-
+  var writeRow = row.slice();
   try {
-    sh.getRange(targetRow, 1).setFormula('=ROW()-1');
-    sh.getRange(targetRow, 17).setFormula('=ROUND((O' + targetRow + '+P' + targetRow + ')*0.18, 2)');
-    sh.getRange(targetRow, 18).setFormula('=ROUND(O' + targetRow + '+P' + targetRow + '+Q' + targetRow + ', 2)');
-    var rowCommType = String(row[18] || '').trim().toUpperCase();
-    var rowPv = Number(row[14]) || 0;
-    var rowPct = Number(row[19]) || 0;
-    var rowCommVal = Number(row[21]) || 0;
-
-    if (rowCommType === 'P + F' && rowPct > 0 && Math.abs(rowPv * rowPct - rowCommVal) > 0.01) {
-      var customPctPv = Math.round((rowCommVal / rowPct) * 100) / 100;
-      sh.getRange(targetRow, 22).setFormula('=ROUND(' + customPctPv + '*T' + targetRow + ', 2)');
-    } else if (rowCommType === 'P' || (rowCommType === 'P + F' && Math.abs(rowPv * rowPct - rowCommVal) <= 0.01)) {
-      sh.getRange(targetRow, 22).setFormula('=IF(OR(S' + targetRow + '="P",S' + targetRow + '="P + F"),ROUND(O' + targetRow + '*T' + targetRow + ', 2),0)');
-    } else if (rowCommType === 'F') {
-      sh.getRange(targetRow, 22).setValue(0);
-    } else if (rowCommType === 'P + P') {
-      var p1Val = (optMeta && optMeta.p1Val !== undefined) ? optMeta.p1Val : rowPv;
-      var p1Pct = (optMeta && optMeta.p1Pct !== undefined) ? optMeta.p1Pct : (rowPct > 0 ? rowPct : 0.05);
-      var p2Val = (optMeta && optMeta.p2Val !== undefined) ? optMeta.p2Val : 0;
-      var p2Pct = (optMeta && optMeta.p2Pct !== undefined) ? optMeta.p2Pct : 0.025;
-      if (!optMeta && rowPv > 0 && rowCommVal > 0 && p1Pct !== p2Pct) {
-        var solvedP1 = Math.round(((rowCommVal - p2Pct * rowPv) / (p1Pct - p2Pct)) * 100) / 100;
-        if (solvedP1 >= 0 && solvedP1 <= rowPv) {
-          p1Val = solvedP1;
-          p2Val = Math.round((rowPv - solvedP1) * 100) / 100;
-        }
-      }
-      sh.getRange(targetRow, 22).setFormula('=ROUND(' + p1Val + '*' + p1Pct + ' + ' + p2Val + '*' + p2Pct + ', 2)');
-    } else if (rowCommType.indexOf('+') !== -1 && rowCommType.indexOf('P') !== -1) {
-      if (optMeta && Array.isArray(optMeta.multiPParts) && optMeta.multiPParts.length > 0) {
-        var terms = optMeta.multiPParts.map(function (p) {
-          return p.pv + '*' + p.pct;
-        });
-        sh.getRange(targetRow, 22).setFormula('=ROUND(' + terms.join(' + ') + ', 2)');
-      } else if (rowCommType.indexOf('P + P') !== -1) {
-        var p1Pct = rowPct > 0 ? rowPct : 0.05;
-        var p2Pct = 0.025;
-        var p1Val = rowPv;
-        var p2Val = 0;
-        if (rowPv > 0 && rowCommVal > 0 && p1Pct !== p2Pct) {
-          var solvedP1 = Math.round(((rowCommVal - p2Pct * rowPv) / (p1Pct - p2Pct)) * 100) / 100;
-          if (solvedP1 >= 0 && solvedP1 <= rowPv) {
-            p1Val = solvedP1;
-            p2Val = Math.round((rowPv - solvedP1) * 100) / 100;
-          }
-        }
-        sh.getRange(targetRow, 22).setFormula('=ROUND(' + p1Val + '*' + p1Pct + ' + ' + p2Val + '*' + p2Pct + ', 2)');
-      } else if (rowCommVal > 0 && rowPct > 0) {
-        var customPctPv = Math.round((rowCommVal / rowPct) * 100) / 100;
-        sh.getRange(targetRow, 22).setFormula('=ROUND(' + customPctPv + '*T' + targetRow + ', 2)');
-      } else {
-        sh.getRange(targetRow, 22).setValue(rowCommVal);
-      }
-    } else {
-      // Multi-part combination without P (e.g. F + F)
-      sh.getRange(targetRow, 22).setValue(rowCommVal);
-    }
-
-    if (rowCommType.indexOf('F') !== -1 && rowCommType !== 'F' && rowCommType !== 'P + F') {
-      sh.getRange(targetRow, 23).setFormula('=ROUND(V' + targetRow + '+U' + targetRow + ', 2)');
-    } else if (rowCommType === 'P + P') {
-      sh.getRange(targetRow, 23).setFormula('=ROUND(V' + targetRow + '+U' + targetRow + ', 2)');
-    } else {
-      sh.getRange(targetRow, 23).setFormula('=ROUND(V' + targetRow + '+IF(OR(S' + targetRow + '="F",S' + targetRow + '="P + F"),U' + targetRow + ',0), 2)');
-    }
+    var f = buildRowFormulas_(targetRow, row, optMeta);
+    writeRow[0] = f.srFormula;
+    writeRow[16] = f.gstFormula;
+    writeRow[17] = f.totalFormula;
+    writeRow[21] = f.commPctValOrFormula;
+    writeRow[22] = f.totalCommFormula;
   } catch (err) {}
+
+  rowRange.setValues([writeRow]);
 }
 
 /**
@@ -2450,63 +2469,49 @@ function repairSheetFormulas(optSS) {
     var lastRow = sh.getLastRow();
     if (lastRow < 2) continue;
 
-    var vals = sh.getRange(2, 1, lastRow - 1, HEADERS.length).getValues();
+    var numRows = lastRow - 1;
+    var vals = sh.getRange(2, 1, numRows, HEADERS.length).getValues();
+    var runStartRow = 0;
+    var col1 = [];
+    var col17 = [];
+    var col18 = [];
+    var col22 = [];
+    var col23 = [];
+
+    function flushRun_() {
+      if (col1.length === 0) return;
+      var n = col1.length;
+      sh.getRange(runStartRow, 1, n, 1).setValues(col1);
+      sh.getRange(runStartRow, 17, n, 1).setValues(col17);
+      sh.getRange(runStartRow, 18, n, 1).setValues(col18);
+      sh.getRange(runStartRow, 22, n, 1).setValues(col22);
+      sh.getRange(runStartRow, 23, n, 1).setValues(col23);
+      col1 = [];
+      col17 = [];
+      col18 = [];
+      col22 = [];
+      col23 = [];
+      runStartRow = 0;
+    }
+
     for (var i = 0; i < vals.length; i++) {
       var r = vals[i];
-      if (String(r[0]).toUpperCase() === 'TOTAL' || String(r[3]).toUpperCase() === 'TOTAL') continue;
-      if (!r[0] && !r[3]) continue;
+      if (String(r[0]).toUpperCase() === 'TOTAL' || String(r[3]).toUpperCase() === 'TOTAL' || (!r[0] && !r[3])) {
+        flushRun_();
+        continue;
+      }
 
       var rowIdx = i + 2;
-      try {
-        // Col 1: Sr No
-        sh.getRange(rowIdx, 1).setFormula('=ROW()-1');
-        // Col 17: GST Value
-        sh.getRange(rowIdx, 17).setFormula('=ROUND((O' + rowIdx + '+P' + rowIdx + ')*0.18, 2)');
-        // Col 18: Total Value
-        sh.getRange(rowIdx, 18).setFormula('=ROUND(O' + rowIdx + '+P' + rowIdx + '+Q' + rowIdx + ', 2)');
-
-        var commType = String(r[18] || '').trim().toUpperCase();
-        var pv = Number(r[14]) || 0;
-        var pct = Number(r[19]) || 0;
-        var commVal = Number(r[21]) || 0;
-
-        // Col 22: Commission Value %
-        if (commType === 'P + F' && pct > 0 && Math.abs(pv * pct - commVal) > 0.01) {
-          var customPctPv = Math.round((commVal / pct) * 100) / 100;
-          sh.getRange(rowIdx, 22).setFormula('=ROUND(' + customPctPv + '*T' + rowIdx + ', 2)');
-        } else if (commType === 'P' || (commType === 'P + F' && Math.abs(pv * pct - commVal) <= 0.01)) {
-          sh.getRange(rowIdx, 22).setFormula('=IF(OR(S' + rowIdx + '="P",S' + rowIdx + '="P + F"),ROUND(O' + rowIdx + '*T' + rowIdx + ', 2),0)');
-        } else if (commType === 'F') {
-          sh.getRange(rowIdx, 22).setValue(0);
-        } else if (commType === 'P + P' || (commType.indexOf('+') !== -1 && commType.indexOf('P + P') !== -1)) {
-          var p1Pct = pct > 0 ? pct : 0.05;
-          var p2Pct = 0.025;
-          var p1Val = pv;
-          var p2Val = 0;
-          if (pv > 0 && commVal > 0 && p1Pct !== p2Pct) {
-            var calcP1 = Math.round(((commVal - p2Pct * pv) / (p1Pct - p2Pct)) * 100) / 100;
-            if (calcP1 >= 0 && calcP1 <= pv) {
-              p1Val = calcP1;
-              p2Val = Math.round((pv - calcP1) * 100) / 100;
-            }
-          }
-          sh.getRange(rowIdx, 22).setFormula('=ROUND(' + p1Val + '*' + p1Pct + ' + ' + p2Val + '*' + p2Pct + ', 2)');
-        } else if (commType.indexOf('+') !== -1 && commType.indexOf('P') !== -1 && pct > 0 && commVal > 0) {
-          var customPctPv = Math.round((commVal / pct) * 100) / 100;
-          sh.getRange(rowIdx, 22).setFormula('=ROUND(' + customPctPv + '*T' + rowIdx + ', 2)');
-        }
-
-        // Col 23: Total Commission
-        if (commType.indexOf('F') !== -1 && commType !== 'F' && commType !== 'P + F') {
-          sh.getRange(rowIdx, 23).setFormula('=ROUND(V' + rowIdx + '+U' + rowIdx + ', 2)');
-        } else if (commType === 'P + P') {
-          sh.getRange(rowIdx, 23).setFormula('=ROUND(V' + rowIdx + '+U' + rowIdx + ', 2)');
-        } else {
-          sh.getRange(rowIdx, 23).setFormula('=ROUND(V' + rowIdx + '+IF(OR(S' + rowIdx + '="F",S' + rowIdx + '="P + F"),U' + rowIdx + ',0), 2)');
-        }
-        totalRepaired++;
-      } catch (rErr) {}
+      if (runStartRow === 0) runStartRow = rowIdx;
+      var f = buildRowFormulas_(rowIdx, r, null);
+      col1.push([f.srFormula]);
+      col17.push([f.gstFormula]);
+      col18.push([f.totalFormula]);
+      col22.push([f.commPctValOrFormula]);
+      col23.push([f.totalCommFormula]);
+      totalRepaired++;
     }
+    flushRun_();
   }
 
   return { ok: true, repairedRows: totalRepaired };
@@ -2546,10 +2551,11 @@ function getMonthSheet_(ss, monthYear) {
 function isSummaryRow_(sh, rowNum) {
   if (!sh || rowNum < 2) return false;
   try {
-    var val = String(sh.getRange(rowNum, 1).getValue() || '').toUpperCase().trim();
+    var r = sh.getRange(rowNum, 1, 1, ID_COL).getValues()[0];
+    var val = String(r[0] || '').toUpperCase().trim();
     if (val === 'TOTAL') return true;
-    var pVal = String(sh.getRange(rowNum, 4).getValue() || '').toUpperCase().trim();
-    if (pVal === 'TOTAL' && String(sh.getRange(rowNum, ID_COL).getValue() || '').trim() === '') return true;
+    var pVal = String(r[3] || '').toUpperCase().trim();
+    if (pVal === 'TOTAL' && String(r[ID_COL - 1] || '').trim() === '') return true;
   } catch (e) {}
   return false;
 }

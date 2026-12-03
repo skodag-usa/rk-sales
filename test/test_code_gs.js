@@ -1257,6 +1257,9 @@ const totalCommFormula = String(testVals[22]);
 assert.ok(gstFormula.includes('ROUND((O') && gstFormula.includes('0.18'), 'GST formula must compute 18% GST');
 assert.ok(totalValFormula.includes('ROUND(O') && totalValFormula.includes('+Q'), 'Total Value formula must sum product, freight, and GST');
 assert.ok(totalCommFormula.includes('ROUND(V'), 'Total Commission formula must reference Commission Value %');
+const totalRowVals = testSh.getRange(lastR, 1, 1, 32).getValues()[0];
+assert.strictEqual(totalRowVals[0], 'TOTAL', 'Summary row must remain TOTAL after repairSheetFormulas');
+assert.ok(String(totalRowVals[22]).includes('SUM('), 'Summary row Total Commission formula must be preserved after repairSheetFormulas');
 console.log('✓ Dynamic formulas and repairSheetFormulas verified.');
 
 // Test 32: Verifying saveEntry with client-generated responseId for new entries (idempotency & retry safe)
